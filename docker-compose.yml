@@ -1,0 +1,39 @@
+# Local infrastructure only. The Next.js app (and, from Phase 4, the worker)
+# run on the host with `npm run dev` so hot reload and debuggers just work.
+name: autotrack
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: autotrack
+      POSTGRES_PASSWORD: autotrack
+      POSTGRES_DB: autotrack
+    # Host port 5433 avoids clashing with a locally installed Postgres on 5432.
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autotrack -d autotrack"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    # BullMQ requires noeviction: evicting a job key silently loses work.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres-data:
+  redis-data:

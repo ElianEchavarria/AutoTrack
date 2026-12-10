@@ -1,0 +1,27 @@
+# deps
+node_modules/
+
+# next
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# prisma generated client
+src/generated/
+
+# env
+.env
+.env*.local
+
+# test output
+coverage/
+test-results/
+playwright-report/
+
+# eval fixtures may contain real (anonymized) emails: keep them out of git by default
+eval/data/private/
+
+# misc
+.DS_Store
+*.log

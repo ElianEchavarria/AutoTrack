@@ -1,0 +1,381 @@
+// AutoTrack data model.
+//
+// Privacy invariants enforced by this schema:
+//   * No email bodies are ever stored. `Email` holds metadata + extracted fields only.
+//   * Non-recruiting emails keep only their Gmail id (for idempotent dedupe), never sender/subject.
+//   * Every user-owned row cascades from `User`, so "delete my data" is one DELETE.
+//   * OAuth tokens in `Account` are AES-256-GCM ciphertext (see src/lib/crypto.ts).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+/// Kanban column. Kept separate from EmailClassification: an email *suggests* a
+/// transition, an application *is in* a stage.
+enum ApplicationStatus {
+  APPLIED
+  OA
+  INTERVIEW
+  OFFER
+  REJECTED
+}
+
+enum EmailClassification {
+  APPLIED
+  OA_INVITE
+  INTERVIEW
+  REJECTION
+  OFFER
+  NOT_RECRUITING
+}
+
+/// Which stage of the pipeline produced a classification (drives the rules-vs-LLM metric).
+enum ClassifierSource {
+  RULES
+  LLM
+  MANUAL
+}
+
+enum ChangeSource {
+  AUTO
+  MANUAL
+}
+
+enum ApplicationOrigin {
+  EMAIL
+  MANUAL
+}
+
+enum ReviewStatus {
+  NONE // confident enough to auto-apply, or not recruiting
+  PENDING // low confidence, waiting in the Needs-review queue
+  RESOLVED // user confirmed or corrected it
+  DISMISSED // user said "ignore this email"
+}
+
+enum ReminderKind {
+  OA_DEADLINE
+  INTERVIEW
+}
+
+enum ReminderStatus {
+  PENDING
+  SENT
+  CANCELLED
+  FAILED
+}
+
+enum SyncStatus {
+  NOT_STARTED
+  QUEUED
+  BACKFILLING
+  ACTIVE
+  ERROR
+}
+
+// ---------------------------------------------------------------------------
+// Auth.js models (field names are dictated by @auth/prisma-adapter)
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+
+  /// IANA zone used to render reminder/digest times, e.g. "America/New_York".
+  timezone      String  @default("UTC")
+  digestEnabled Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  accounts     Account[]
+  sessions     Session[]
+  gmailSync    GmailSync?
+  companies    Company[]
+  aliases      CompanyAlias[]
+  applications Application[]
+  emails       Email[]
+  reminders    Reminder[]
+  llmUsage     LlmUsage[]
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  /// Encrypted (v1.<iv>.<tag>.<ciphertext>). Never read directly: use getGoogleTokens().
+  refresh_token     String? @db.Text
+  /// Encrypted, short-lived (~1h). Cached to avoid a refresh round-trip per Gmail call.
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  /// Space-separated scopes Google actually granted (users can untick Gmail on the consent screen).
+  scope             String?
+  /// Always null: we have no use for the ID token after sign-in, so we don't keep it.
+  id_token          String? @db.Text
+  session_state     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@id([identifier, token])
+}
+
+// ---------------------------------------------------------------------------
+// Gmail sync state (1:1 with User)
+// ---------------------------------------------------------------------------
+
+model GmailSync {
+  userId String     @id
+  status SyncStatus @default(NOT_STARTED)
+
+  /// Last Gmail historyId fully processed. String because Gmail uses uint64.
+  /// If history.list returns 404 (id too old), we fall back to a bounded re-scan.
+  historyId      String?
+  /// users.watch() expires after 7 days; a scheduled job renews before this.
+  watchExpiresAt DateTime?
+
+  backfillStartedAt   DateTime?
+  backfillCompletedAt DateTime?
+  /// Progress for the UI: messages listed vs. processed in the current backfill.
+  backfillTotal       Int?
+  backfillProcessed   Int       @default(0)
+  lastSyncedAt        DateTime?
+  lastError           String?
+
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([watchExpiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Companies: canonical entity + aliases, so "Citadel LLC" and "Citadel" can be
+// merged by the user without rewriting history.
+// ---------------------------------------------------------------------------
+
+model Company {
+  id          String  @id @default(cuid())
+  userId      String
+  displayName String
+  /// Primary sender domain we've seen (e.g. "citadel.com"); a strong matching signal.
+  domain      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  aliases      CompanyAlias[]
+  applications Application[]
+
+  @@index([userId])
+}
+
+/// Every name a company is known by, normalized. Lookup goes through this table,
+/// so a merge = re-point aliases + applications, then delete the loser.
+model CompanyAlias {
+  id             String @id @default(cuid())
+  userId         String
+  companyId      String
+  /// lowercase, punctuation and legal suffixes (inc, llc, ltd...) stripped
+  normalizedName String
+
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, normalizedName])
+  @@index([companyId])
+}
+
+// ---------------------------------------------------------------------------
+// Applications and their history
+// ---------------------------------------------------------------------------
+
+model Application {
+  id             String            @id @default(cuid())
+  userId         String
+  companyId      String
+  role           String
+  /// Normalized for matching, e.g. "software engineer intern summer 2027" -> "software engineer intern"
+  normalizedRole String
+  status         ApplicationStatus @default(APPLIED)
+  origin         ApplicationOrigin @default(EMAIL)
+
+  /// Set when the user drags a card. While set, `status` is the latest MANUAL event:
+  /// automation keeps logging AUTO events but never changes the column.
+  manualOverrideAt DateTime?
+
+  appliedAt    DateTime?
+  /// Most recent email from this company; drives "no response in 21+ days".
+  lastEmailAt  DateTime?
+  /// Upcoming OA deadline or interview time, denormalized for the board card.
+  nextDeadline DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  emails    Email[]
+  events    Event[]
+  reminders Reminder[]
+
+  @@unique([userId, companyId, normalizedRole])
+  @@index([userId, status])
+}
+
+/// Append-only log of status observations. `Application.status` is *derived* from
+/// this log (see src/server/applications/status.ts), which makes processing
+/// order-independent: a 90-day backfill can ingest emails in any order, and a late
+/// retry of an old email can never roll a newer status back.
+model Event {
+  id            String            @id @default(cuid())
+  applicationId String
+  toStatus      ApplicationStatus
+  source        ChangeSource
+  emailId       String?
+  /// When it happened in the real world (email receivedAt, or the moment of a manual move).
+  occurredAt    DateTime
+  createdAt     DateTime          @default(now())
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  email       Email?      @relation(fields: [emailId], references: [id], onDelete: SetNull)
+
+  /// One observation per email per application, even if a job is retried.
+  @@unique([applicationId, emailId])
+  @@index([applicationId, occurredAt])
+}
+
+// ---------------------------------------------------------------------------
+// Emails: metadata and extracted fields only. NEVER bodies.
+// ---------------------------------------------------------------------------
+
+model Email {
+  id             String @id @default(cuid())
+  userId         String
+  gmailMessageId String
+  gmailThreadId  String
+
+  /// Null for NOT_RECRUITING emails: we keep the id for dedupe and nothing else.
+  fromAddress String?
+  fromDomain  String?
+  subject     String?
+  receivedAt  DateTime
+
+  classification EmailClassification?
+  confidence     Float?
+  classifiedBy   ClassifierSource?
+  /// Name of the rule that fired (stage 1), for debugging and the eval report.
+  matchedRule    String?
+
+  extractedCompany  String?
+  extractedRole     String?
+  extractedDeadline DateTime?
+
+  reviewStatus  ReviewStatus @default(NONE)
+  applicationId String?
+  processedAt   DateTime?
+  createdAt     DateTime     @default(now())
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  events      Event[]
+  reminders   Reminder[]
+  llmUsage    LlmUsage[]
+
+  /// Idempotency key: backfill, push notifications and retries can all deliver
+  /// the same message; the second insert is a no-op. Gmail ids are per-mailbox,
+  /// hence scoped by user.
+  @@unique([userId, gmailMessageId])
+  @@index([userId, reviewStatus])
+  @@index([userId, receivedAt])
+  @@index([applicationId])
+}
+
+// ---------------------------------------------------------------------------
+// Reminders: one row per (deadline, lead time), so sends are idempotent.
+// ---------------------------------------------------------------------------
+
+model Reminder {
+  id            String         @id @default(cuid())
+  userId        String
+  applicationId String
+  emailId       String?
+  kind          ReminderKind
+  dueAt         DateTime
+  /// 48 or 24
+  leadHours     Int
+  sendAt        DateTime
+  status        ReminderStatus @default(PENDING)
+  sentAt        DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  email       Email?      @relation(fields: [emailId], references: [id], onDelete: SetNull)
+
+  @@unique([applicationId, kind, dueAt, leadHours])
+  @@index([status, sendAt])
+}
+
+// ---------------------------------------------------------------------------
+// LLM cost accounting (rules-vs-LLM share and average cost per user)
+// ---------------------------------------------------------------------------
+
+model LlmUsage {
+  id           String  @id @default(cuid())
+  userId       String
+  emailId      String?
+  model        String
+  inputTokens  Int
+  outputTokens Int
+  costUsd      Decimal @db.Decimal(10, 6)
+
+  createdAt DateTime @default(now())
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email Email? @relation(fields: [emailId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+}
