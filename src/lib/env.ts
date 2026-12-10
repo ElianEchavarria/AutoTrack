@@ -41,6 +41,38 @@ export const env = {
     const n = Number(process.env.LLM_DAILY_LIMIT ?? 400);
     return Number.isFinite(n) && n >= 0 ? n : 400;
   },
+  /** Optional. "projects/<project>/topics/<topic>". Unset: no push, the worker polls instead. */
+  get GMAIL_PUBSUB_TOPIC() {
+    return process.env.GMAIL_PUBSUB_TOPIC?.trim() || null;
+  },
+  /** The audience set on the Pub/Sub push subscription (usually the webhook URL). */
+  get PUBSUB_AUDIENCE() {
+    return process.env.PUBSUB_AUDIENCE?.trim() || null;
+  },
+  /** The service account the push subscription signs its OIDC tokens as. */
+  get PUBSUB_SERVICE_ACCOUNT() {
+    return process.env.PUBSUB_SERVICE_ACCOUNT?.trim().toLowerCase() || null;
+  },
+  /**
+   * How often the worker checks every connected mailbox for new mail. A safety net for
+   * missed notifications when push is set up, the only update path when it isn't.
+   */
+  get SYNC_POLL_MINUTES() {
+    const fallback = this.GMAIL_PUBSUB_TOPIC ? 30 : 2;
+    const n = Number(process.env.SYNC_POLL_MINUTES ?? fallback);
+    return Number.isFinite(n) && n >= 1 ? n : fallback;
+  },
+  /** Optional locally (emails go to .outbox/); required to send real email. */
+  get RESEND_API_KEY() {
+    return process.env.RESEND_API_KEY?.trim() || null;
+  },
+  get EMAIL_FROM() {
+    return process.env.EMAIL_FROM?.trim() || "AutoTrack <onboarding@resend.dev>";
+  },
+  /** Public URL of the web app, for links in emails. */
+  get APP_URL() {
+    return (process.env.APP_URL?.trim() || "http://localhost:3000").replace(/\/+$/, "");
+  },
   get isProduction() {
     return process.env.NODE_ENV === "production";
   },

@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, Inbox, KanbanSquare, Settings } from "lucide-react";
+import { BarChart3, Building2, Inbox, KanbanSquare, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { href: "/board", label: "Board", icon: KanbanSquare },
   { href: "/review", label: "Needs review", icon: Inbox },
   { href: "/stats", label: "Stats", icon: BarChart3 },
+  { href: "/companies", label: "Companies", icon: Building2 },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 

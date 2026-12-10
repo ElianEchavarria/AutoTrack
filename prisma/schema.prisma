@@ -94,8 +94,11 @@ model User {
   image         String?
 
   /// IANA zone used to render reminder/digest times, e.g. "America/New_York".
-  timezone      String  @default("UTC")
-  digestEnabled Boolean @default(true)
+  timezone         String  @default("UTC")
+  digestEnabled    Boolean @default(true)
+  remindersEnabled Boolean @default(true)
+  /// ISO week ("2026-W50", in the user's zone) of the last digest sent: one per week, even across retries.
+  lastDigestWeek   String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

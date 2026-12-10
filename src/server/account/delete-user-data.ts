@@ -1,6 +1,8 @@
 import { prisma } from "@/server/db";
 import { getDecryptedGoogleTokens } from "@/server/auth/tokens";
 import { withTimeout } from "@/server/queue/connection";
+import { gmailClientForUser } from "@/server/gmail";
+import { stopWatch } from "@/server/gmail/watch";
 import { backfillQueue } from "@/server/queue/queues";
 
 const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
@@ -29,9 +31,15 @@ export async function revokeGoogleToken(token: string, fetchImpl: typeof fetch =
  * User, so one delete removes applications, emails, events, reminders, sessions,
  * and encrypted tokens atomically.
  *
- * Phase 4 extends this to call gmail.users.stop for the push-notification watch.
+ * Push notifications are stopped first (gmail.users.stop needs the grant we're about to
+ * revoke); a notification that still arrives finds no user and is acknowledged.
  */
 export async function deleteUserData(userId: string): Promise<{ googleRevoked: boolean }> {
+  const sync = await prisma.gmailSync.findUnique({ where: { userId }, select: { watchExpiresAt: true } });
+  if (sync?.watchExpiresAt && sync.watchExpiresAt > new Date()) {
+    await withTimeout(stopWatch(gmailClientForUser(userId)), 5_000, "Stop Gmail watch").catch(() => false);
+  }
+
   let googleRevoked = false;
   try {
     const tokens = await getDecryptedGoogleTokens(userId);

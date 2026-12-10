@@ -1,0 +1,33 @@
+# Worker on Fly.io (alternative to Railway). Postgres and Redis come from your provider of
+# choice; set DATABASE_URL / REDIS_URL and the rest as secrets: see docs/DEPLOYMENT.md.
+app = "autotrack-worker"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  release_command = "npx prisma migrate deploy"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+
+# The worker serves no public traffic; this only gives Fly a health check to restart on.
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[services.http_checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+    method = "get"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

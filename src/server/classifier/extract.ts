@@ -260,14 +260,32 @@ const ROLE_PATTERNS: RegExp[] = [
   /\bjoin [^.\n]{2,40}? as (?:an? |our )?([^.\n,;:]{3,80}?)(?=[.,;\n!]| this\b| for\b| at\b| on\b| starting\b|$)/i,
 ];
 
+/** A "role" that says nothing: better to keep looking (or leave it unknown) than to split cards on it. */
+const GENERIC_ROLE = /^(?:(?:an?|the|our)\s+)?(?:intern(?:ship)?s?|position|role|job|opening|program(?:me)?)$/i;
+/** "...Residency job was submitted successfully", "...Intern application has been received". */
+const TRAILING_CLAUSE = /\s+(?:(?:job|application|role|position)\s+)?(?:was|has been|is|were)\s+(?:successfully\s+)?(?:submitted|received|sent)\b.*$/i;
+/** A segment that is only an id or a bare year: "303922", "R-122670", "2027". */
+const ID_SEGMENT = /^(?:[A-Z]{1,4}-?)?\d{4,}$/i;
+
 function cleanRole(raw: string): string | null {
-  const role = raw
+  let role = raw
     .replace(/\b(?:req(?:uisition)?|job)\s*(?:id|#)?[:\s#]*[\w-]*\d[\w-]*/gi, "")
-    .replace(/^(?:a|an|the|our)\s+/i, "")
-    .replace(/[\s,.:;!|#-]+$/, "")
+    .replace(TRAILING_CLAUSE, "")
     .replace(/\s+/g, " ")
-    .trim();
-  if (role.length < 3 || role.length > 80) return null;
+    .trim()
+    .replace(/^(?:a|an|the|our)\s+/i, "")
+    .replace(/^[\w&.]+['’]s\s+(?=\S)/, "") // "DoorDash's Software Engineer"
+    .replace(/\s+at\s+(?:the\s+)?[A-Z][^-–|]*$/, "") // "... Intern at Datadog"
+    .replace(/\s+(?:job|opening|position|role)$/i, ""); // "Software Engineering Intern job"
+
+  // "New York Times - Frontend Engineering Intern", "303922 - 2027 SWE Intern", "Remote - Full-Stack Intern":
+  // drop id segments, and start at the first segment that names a role.
+  let segments = role.split(/\s+[-–|]\s+/).map((s) => s.trim()).filter((s) => s && !ID_SEGMENT.test(s));
+  const first = segments.findIndex((s) => ROLE_WORDS.test(s));
+  if (first > 0) segments = segments.slice(first);
+  role = segments.join(" - ").replace(/[\s,.:;!|#-]+$/, "").trim();
+
+  if (role.length < 3 || role.length > 80 || GENERIC_ROLE.test(role)) return null;
   return ROLE_WORDS.test(role) ? role : null;
 }
 

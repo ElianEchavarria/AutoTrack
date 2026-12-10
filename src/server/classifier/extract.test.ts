@@ -90,6 +90,23 @@ describe("extractRole", () => {
   ])("%s / %s", (subject, body, expected) => {
     expect(extractRole(subject, body)).toBe(expected);
   });
+
+  // Regressions from a real mailbox (owner's name replaced).
+  it.each([
+    ["Alex, your application was sent to Rokt", "Your application for Junior Software Engineer - Rokt Residency job was submitted successfully.", "Junior Software Engineer - Rokt Residency"],
+    ["Your recent job application for 303922 - 2027 Software Engineering Intern, US", "", "2027 Software Engineering Intern"],
+    ["Thank you for applying to The New York Times - Frontend Engineering Intern", "", "Frontend Engineering Intern"],
+    ["Thanks for Applying to Thrive Therapies Group!", "Thanks for applying to the Remote - Full-Stack Engineer Intern position.", "Full-Stack Engineer Intern"],
+    ["Your application - Software Engineering Intern (Summer) at Datadog", "", "Software Engineering Intern"],
+    ["Thank you for applying to Datadog", "Thank you for applying to the Software Engineering Intern job.", "Software Engineering Intern"],
+    ["Thank you for applying to DoorDash", "Thanks for applying to DoorDash's Software Engineer role.", "Software Engineer"],
+    ["Thank you for applying to Capstone Investment Advisors", "Thank you for applying to the Summer 2027 - Execution Tech Internship.", "Execution Tech Internship"],
+    // A generic "internship" in the body must not win over a real title in the subject.
+    ["[RIOT GAMES] Thank you for applying -  Software Engineering Intern - Summer 2027 (Remote)", "Thanks for applying to our internship.", "Software Engineering Intern"],
+    ["Thank you for applying to Braze!", "Thank you for applying for the Intern position.", null],
+  ])("%s", (subject, body, expected) => {
+    expect(extractRole(subject, body)).toBe(expected);
+  });
 });
 
 describe("registrableDomain", () => {

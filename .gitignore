@@ -25,3 +25,11 @@ eval/data/private/
 # misc
 .DS_Store
 *.log
+
+# local dev mail outbox (reminders/digests when RESEND_API_KEY is unset)
+.outbox/
+
+# Playwright
+e2e/.auth/
+playwright-report/
+test-results/

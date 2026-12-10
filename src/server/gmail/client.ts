@@ -1,7 +1,7 @@
 import { log } from "@/server/logger";
 import { sleep as realSleep } from "@/lib/concurrency";
 import { GmailApiDisabledError, GmailApiError, GmailAuthError } from "./errors";
-import type { GmailMessage } from "./types";
+import type { GmailHistoryPage, GmailMessage } from "./types";
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
@@ -27,7 +27,8 @@ export interface GmailClientOptions {
  * (a ~100 MB dependency for the four endpoints we use). Handles:
  *  - 401: refresh the access token once and retry
  *  - 429 / 5xx / 403 rate-limit: exponential backoff with full jitter, honoring Retry-After
- * Only GET endpoints exist here, which keeps the client read-only like our OAuth scope.
+ * Every method is a read, plus `watch`/`stop`, which only (un)subscribe this app to change
+ * notifications. Both are allowed under gmail.readonly; nothing here can modify mail.
  */
 export class GmailClient {
   private readonly fetchImpl: typeof fetch;
@@ -78,7 +79,34 @@ export class GmailClient {
     return this.get<GmailMessage>(`/messages/${encodeURIComponent(id)}`, { format: "full" });
   }
 
-  private async get<T>(path: string, query?: Record<string, string>): Promise<T> {
+  /** One page of mailbox changes since `startHistoryId`. A 404 means the id is too old. */
+  listHistory(params: { startHistoryId: string; pageToken?: string }) {
+    return this.get<GmailHistoryPage>("/history", {
+      startHistoryId: params.startHistoryId,
+      historyTypes: "messageAdded",
+      maxResults: "500",
+      ...(params.pageToken ? { pageToken: params.pageToken } : {}),
+    });
+  }
+
+  /** Subscribe to change notifications on `topicName`. Expires after 7 days. */
+  watch(params: { topicName: string; labelIds?: string[] }) {
+    return this.request<{ historyId: string; expiration: string }>("POST", "/watch", undefined, {
+      topicName: params.topicName,
+      ...(params.labelIds ? { labelIds: params.labelIds, labelFilterBehavior: "INCLUDE" } : {}),
+    });
+  }
+
+  /** Stop all change notifications for this mailbox. */
+  async stop(): Promise<void> {
+    await this.request<unknown>("POST", "/stop", undefined, undefined);
+  }
+
+  private get<T>(path: string, query?: Record<string, string>): Promise<T> {
+    return this.request<T>("GET", path, query, undefined);
+  }
+
+  private async request<T>(method: "GET" | "POST", path: string, query: Record<string, string> | undefined, body: unknown): Promise<T> {
     const url = `${API}${path}${query ? `?${new URLSearchParams(query)}` : ""}`;
     let refreshed = false;
 
@@ -93,14 +121,21 @@ export class GmailClient {
       }
       const token = await this.opts.getAccessToken();
       const res = await this.fetchImpl(url, {
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
         signal: AbortSignal.timeout(30_000),
       });
 
       if (res.ok) {
         // Additive speed-up: creep back toward the configured rate after throttling.
         if (this.intervalMs > this.minIntervalMs) this.intervalMs = Math.max(this.minIntervalMs, this.intervalMs - 2);
-        return (await res.json()) as T;
+        const text = await res.text(); // users.stop answers 204 with no body
+        return (text ? JSON.parse(text) : undefined) as T;
       }
 
       const reason = await readErrorReason(res);
@@ -117,7 +152,7 @@ export class GmailClient {
 
       const retryable = RETRYABLE_STATUS.has(res.status) || (res.status === 403 && reason && RATE_LIMIT_REASONS.has(reason));
       if (!retryable || attempt >= this.maxRetries) {
-        throw new GmailApiError(res.status, reason, `Gmail GET ${path.split("/")[1]} failed with HTTP ${res.status}${reason ? ` (${reason})` : ""}`);
+        throw new GmailApiError(res.status, reason, `Gmail ${method} ${path.split("/")[1]} failed with HTTP ${res.status}${reason ? ` (${reason})` : ""}`);
       }
 
       const delay = backoffMs(attempt, res.headers.get("retry-after"));

@@ -45,3 +45,16 @@ describe("enqueueBackfill (Redis)", () => {
     expect(await backfillQueue().getJobCounts("failed", "waiting")).toEqual({ failed: 0, waiting: 1 });
   });
 });
+
+describe("enqueueSync (Redis)", () => {
+  it("maps a redelivered notification to the same job", async () => {
+    const { enqueueSync, getQueue } = await import("./queues");
+    const sync = getQueue(QUEUE_NAMES.gmailSync);
+    await sync.obliterate({ force: true });
+    expect(await enqueueSync(userId, "h150")).toBe(true);
+    expect(await enqueueSync(userId, "h150")).toBe(false);
+    expect(await enqueueSync(userId, "h151")).toBe(true);
+    expect(await sync.getJobCounts("waiting")).toEqual({ waiting: 2 });
+    await sync.obliterate({ force: true });
+  });
+});

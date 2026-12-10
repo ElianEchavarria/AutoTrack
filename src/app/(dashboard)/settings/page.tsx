@@ -7,7 +7,9 @@ import { requireUser } from "@/server/auth/session";
 import { getGoogleAccount } from "@/server/auth/tokens";
 import { prisma } from "@/server/db";
 import { DeleteAccountButton } from "./delete-account-button";
+import { NotificationToggle } from "./notification-toggle";
 import { RescanButton } from "./rescan-button";
+import { env } from "@/lib/env";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -23,10 +25,15 @@ const SYNC_LABEL = {
 
 export default async function SettingsPage() {
   const user = await requireUser();
-  const [account, sync] = await Promise.all([
+  const [account, sync, prefs] = await Promise.all([
     getGoogleAccount(user.id),
     prisma.gmailSync.findUnique({ where: { userId: user.id } }),
+    prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { remindersEnabled: true, digestEnabled: true, timezone: true },
+    }),
   ]);
+  const pushActive = !!env.GMAIL_PUBSUB_TOPIC && !!sync?.watchExpiresAt && sync.watchExpiresAt > new Date();
   const gmail = gmailConnectionState(account);
 
   return (
@@ -54,10 +61,43 @@ export default async function SettingsPage() {
               {sync?.lastSyncedAt && ` · last synced ${dateTime.format(sync.lastSyncedAt)}`}
               {sync?.status === "ERROR" && sync.lastError && <span className="block text-destructive">{sync.lastError}</span>}
             </dd>
+            {sync?.status === "ACTIVE" && (
+              <>
+                <dt className="text-muted-foreground">New mail</dt>
+                <dd>
+                  {pushActive
+                    ? "Real time (Gmail push notifications)"
+                    : `Checked every ${env.SYNC_POLL_MINUTES} minute${env.SYNC_POLL_MINUTES === 1 ? "" : "s"}`}
+                </dd>
+              </>
+            )}
           </dl>
           {gmail.connected && (
             <RescanButton disabled={sync?.status === "BACKFILLING"} />
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Email notifications</CardTitle>
+          <CardDescription>
+            Sent by AutoTrack to {user.email}. Times are shown in {prefs.timezone.replace(/_/g, " ")}.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 text-sm">
+          <NotificationToggle
+            pref="remindersEnabled"
+            enabled={prefs.remindersEnabled}
+            label="Deadline reminders"
+            description="48 and 24 hours before an online assessment is due or an interview starts."
+          />
+          <NotificationToggle
+            pref="digestEnabled"
+            enabled={prefs.digestEnabled}
+            label="Weekly digest"
+            description="Monday morning: applications sent, pending OAs, and companies that haven't replied in 21+ days."
+          />
         </CardContent>
       </Card>
 

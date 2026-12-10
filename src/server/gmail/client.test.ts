@@ -71,6 +71,25 @@ describe("GmailClient", () => {
   });
 });
 
+describe("watch and stop", () => {
+  it("subscribes INBOX changes to the topic with a POST", async () => {
+    const { client, fetchImpl } = setup([json(200, { historyId: "9", expiration: "1765900000000" })]);
+    await expect(client.watch({ topicName: "projects/p/topics/gmail", labelIds: ["INBOX"] })).resolves.toEqual({
+      historyId: "9",
+      expiration: "1765900000000",
+    });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://gmail.googleapis.com/gmail/v1/users/me/watch");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ topicName: "projects/p/topics/gmail", labelIds: ["INBOX"], labelFilterBehavior: "INCLUDE" });
+  });
+
+  it("handles stop's empty 204 response", async () => {
+    const { client } = setup([new Response(null, { status: 204 })]);
+    await expect(client.stop()).resolves.toBeUndefined();
+  });
+});
+
 describe("request pacing", () => {
   it("spaces request starts by minIntervalMs", async () => {
     const fetchImpl = vi.fn(async () => json(200, { emailAddress: "me@x.com", historyId: "1", messagesTotal: 0 }));

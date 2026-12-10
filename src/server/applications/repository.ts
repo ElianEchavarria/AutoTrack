@@ -1,3 +1,4 @@
+import { syncReminders } from "@/server/reminders/sync";
 import type { Prisma } from "@/generated/prisma/client";
 import { companyMatchKey, normalizeCompanyName, normalizeRole, sameRole, UNKNOWN_ROLE } from "./normalize";
 import { deriveApplicationState } from "./status";
@@ -127,4 +128,5 @@ export async function recomputeApplication(tx: Tx, applicationId: string, now = 
       nextDeadline: deadline._min.extractedDeadline,
     },
   });
+  await syncReminders(tx, applicationId, now);
 }

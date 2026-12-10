@@ -4,6 +4,7 @@ import Link from "next/link";
 import { signOut } from "@/auth";
 import { AppNav } from "@/components/app-nav";
 import { GmailStatusBadge } from "@/components/gmail-status-badge";
+import { TimezoneSync } from "@/components/timezone-sync";
 import { Button } from "@/components/ui/button";
 import { gmailConnectionState } from "@/server/auth/google";
 import { requireUser } from "@/server/auth/session";
@@ -12,9 +13,10 @@ import { prisma } from "@/server/db";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const [account, reviewCount] = await Promise.all([
+  const [account, reviewCount, prefs] = await Promise.all([
     getGoogleAccount(user.id),
     prisma.email.count({ where: { userId: user.id, reviewStatus: "PENDING" } }),
+    prisma.user.findUnique({ where: { id: user.id }, select: { timezone: true } }),
   ]);
 
   async function signOutAction() {
@@ -24,6 +26,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
+      <TimezoneSync current={prefs?.timezone ?? "UTC"} />
       <aside className="flex flex-col gap-6 border-b bg-card px-3 py-4 md:w-60 md:border-r md:border-b-0">
         <Link href="/board" className="px-3 text-base font-semibold tracking-tight">
           AutoTrack

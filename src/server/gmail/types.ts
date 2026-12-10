@@ -23,6 +23,16 @@ export interface GmailMessage {
   payload?: GmailMessagePart;
 }
 
+export interface GmailHistoryPage {
+  history?: {
+    id: string;
+    messagesAdded?: { message: { id: string; threadId: string; labelIds?: string[] } }[];
+  }[];
+  nextPageToken?: string;
+  /** The mailbox's current historyId: the cursor to resume from next time. */
+  historyId: string;
+}
+
 /** A message reduced to what the classifier needs. Lives in memory only, never persisted whole. */
 export interface ParsedEmail {
   gmailMessageId: string;

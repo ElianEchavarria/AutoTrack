@@ -30,7 +30,9 @@
     "eval": "tsx scripts/eval.ts",
     "eval:export": "tsx scripts/eval-export.ts",
     "llm:stats": "tsx scripts/llm-stats.ts",
-    "rebuild": "tsx scripts/rebuild.ts"
+    "rebuild": "tsx scripts/rebuild.ts",
+    "notify:preview": "tsx scripts/notify-preview.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.19.0",
@@ -53,6 +55,7 @@
     "tsx": "^4.23.15"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
