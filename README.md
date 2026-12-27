@@ -388,6 +388,13 @@ creating it twice) across the web app and the worker without a distributed lock 
 Postgres, so `npm run test:int` exercises them there rather than against mocks. The suite
 refuses to run unless the database name ends in `_test`.
 
+**A failed message holds the sync cursor.** The history cursor only moves past mail that was
+processed. If a message still fails after a second try, the job retries from the same cursor, so
+a Gmail or database hiccup can't silently drop an email. Only the last attempt gives up on it
+(logged as `sync.messages_abandoned`), so one unreadable message can't block a mailbox; a
+Re-scan still finds it. The per-user sync lock is renewed while a sync runs, because catching
+up after downtime can outlast any fixed expiry.
+
 **Stats say what they count.** The response rate only counts applications older than 7 days
 (yesterday's application hasn't had a chance to get a reply), and time-per-stage uses email
 timestamps only, never manual drags, which record when you moved the card rather than when it

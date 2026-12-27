@@ -54,7 +54,9 @@ export async function unknownIds(userId: string, ids: readonly string[]): Promis
 
 /**
  * Fetch, classify and store messages, in batches. Bodies live only inside this loop.
- * One message failing is logged and counted, not fatal; a revoked grant is fatal.
+ * A message that fails gets one more try after the rest are done, when a rate limit or a
+ * network blip has usually passed. Failing twice is logged and counted, not fatal, so the
+ * caller decides what `failed` means for its cursor; a revoked grant is fatal.
  */
 export async function processMessageIds(
   userId: string,
@@ -64,13 +66,14 @@ export async function processMessageIds(
   onBatch?: (processed: number) => Promise<void> | void,
 ): Promise<ScanOutcomes> {
   const outcomes = emptyOutcomes();
-  for (let start = 0; start < ids.length; start += BATCH_SIZE) {
-    const batch = ids.slice(start, start + BATCH_SIZE);
+  const retry: string[] = [];
+
+  async function runBatch(batch: readonly string[], lastTry: boolean): Promise<void> {
     const results = await mapWithConcurrency(batch, FETCH_CONCURRENCY, async (id) => {
       const parsed = parseGmailMessage(await gmail.getMessage(id));
       return processMessage(userId, parsed, ctx);
     });
-    for (const r of results) {
+    for (const [i, r] of results.entries()) {
       if (r.status === "fulfilled") outcomes[r.value]++;
       else {
         if (r.reason instanceof GmailAuthError) throw r.reason;
@@ -78,11 +81,21 @@ export async function processMessageIds(
           outcomes.gone++;
           continue;
         }
+        if (!lastTry) {
+          retry.push(batch[i]!);
+          continue;
+        }
         outcomes.failed++;
         log.warn("scan.message_failed", { userId, ...errorFields(r.reason) });
       }
     }
-    await onBatch?.(Math.min(start + batch.length, ids.length));
   }
+
+  for (let start = 0; start < ids.length; start += BATCH_SIZE) {
+    const batch = ids.slice(start, start + BATCH_SIZE);
+    await runBatch(batch, false);
+    await onBatch?.(start + batch.length);
+  }
+  for (let start = 0; start < retry.length; start += BATCH_SIZE) await runBatch(retry.slice(start, start + BATCH_SIZE), true);
   return outcomes;
 }

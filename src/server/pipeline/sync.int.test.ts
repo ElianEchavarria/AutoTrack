@@ -3,7 +3,7 @@ import { prisma } from "@/server/db";
 import type { GmailClient } from "@/server/gmail/client";
 import { GmailApiError } from "@/server/gmail/errors";
 import type { GmailMessage } from "@/server/gmail/types";
-import { runIncrementalSync } from "./sync";
+import { runIncrementalSync, SyncIncompleteError } from "./sync";
 
 if (!new URL(process.env.DATABASE_URL ?? "postgres://x/none").pathname.endsWith("_test")) {
   throw new Error("Integration tests must run against a *_test database (use `npm run test:int`).");
@@ -108,6 +108,40 @@ describe("runIncrementalSync (Postgres)", () => {
     const gmail = fakeGmail();
     expect(await runIncrementalSync(user.id, gmail)).toEqual({ status: "skipped", reason: "status_backfilling" });
     expect(gmail.listHistory).not.toHaveBeenCalled();
+  });
+
+  describe("when a message fails", () => {
+    const history = () => vi.fn(async () => ({ history: [{ id: "101", messagesAdded: [{ message: { id: "applied", threadId: "t", labelIds: ["INBOX"] } }] }], historyId: "130" }));
+    const cursor = async (userId: string) => (await prisma.gmailSync.findUniqueOrThrow({ where: { userId } })).historyId;
+    const unavailable = () => new GmailApiError(503, "backendError", "try later");
+
+    it("tries it once more within the same sync", async () => {
+      const user = await activeUser();
+      const gmail = fakeGmail({ listHistory: history() });
+      (gmail.getMessage as unknown as Mock).mockRejectedValueOnce(unavailable());
+      expect(await runIncrementalSync(user.id, gmail)).toMatchObject({ outcomes: { applied: 1, failed: 0 } });
+      expect(await cursor(user.id)).toBe("130");
+    });
+
+    it("keeps the cursor, so the job's retry doesn't lose the email", async () => {
+      const user = await activeUser();
+      const gmail = fakeGmail({ listHistory: history() });
+      (gmail.getMessage as unknown as Mock).mockRejectedValueOnce(unavailable()).mockRejectedValueOnce(unavailable());
+      await expect(runIncrementalSync(user.id, gmail)).rejects.toBeInstanceOf(SyncIncompleteError);
+      expect(await cursor(user.id)).toBe("100");
+
+      await runIncrementalSync(user.id, gmail);
+      expect(await cursor(user.id)).toBe("130");
+      expect(await prisma.application.count({ where: { userId: user.id } })).toBe(1);
+    });
+
+    it("moves past it on the last attempt, so one bad message can't block the mailbox", async () => {
+      const user = await activeUser();
+      const gmail = fakeGmail({ listHistory: history() });
+      (gmail.getMessage as unknown as Mock).mockRejectedValue(unavailable());
+      expect(await runIncrementalSync(user.id, gmail, { finalAttempt: true })).toMatchObject({ outcomes: { failed: 1 } });
+      expect(await cursor(user.id)).toBe("130");
+    });
   });
 
   it("never moves the cursor backwards", async () => {

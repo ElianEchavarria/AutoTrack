@@ -10,7 +10,7 @@ const DAY_MS = 86_400_000;
 /** "No response" means no email from the company for this long. */
 export const NO_RESPONSE_DAYS = 21;
 
-/** Hourly: enqueue a digest for every user whose local Monday morning has arrived. */
+/** Every 15 minutes: enqueue a digest for every user whose local Monday morning has arrived. */
 export async function sweepDigests(now = new Date(), enqueue = enqueueDigest): Promise<number> {
   const users = await prisma.user.findMany({
     where: { digestEnabled: true, applications: { some: {} } },

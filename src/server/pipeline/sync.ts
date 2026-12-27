@@ -14,6 +14,14 @@ export type SyncResult =
   | { status: "skipped"; reason: string }
   | { status: "synced"; mode: "history" | "gap_rescan"; found: number; outcomes: ScanOutcomes; historyId: string };
 
+/** Some messages couldn't be processed; the cursor was left in place so a retry sees them again. */
+export class SyncIncompleteError extends Error {
+  constructor(readonly failed: number) {
+    super(`${failed} message(s) could not be processed; retrying from the same cursor`);
+    this.name = "SyncIncompleteError";
+  }
+}
+
 /**
  * Incremental sync: process everything that arrived since the stored historyId.
  *
@@ -21,12 +29,20 @@ export type SyncResult =
  * the job never trusts a notification's contents beyond that. The caller guarantees one
  * sync per user at a time. The cursor only moves forward and only after the messages
  * before it were processed, so a crash mid-sync re-reads (deduped) instead of skipping.
+ * The same goes for a message that fails: the job throws and retries from the same cursor.
+ * Only the last attempt (`finalAttempt`) moves past it, logged as sync.messages_abandoned,
+ * so one message that can never be parsed doesn't block a mailbox forever. A Re-scan
+ * still picks an abandoned message up, because it was never stored.
  *
  * historyId gaps: Gmail keeps history for about a week. If the cursor is older (worker
  * down for days, user idle), history.list answers 404 and we fall back to a re-scan of the
  * mail received since the last successful sync, then restart from a fresh cursor.
  */
-export async function runIncrementalSync(userId: string, gmail: GmailClient = gmailClientForUser(userId)): Promise<SyncResult> {
+export async function runIncrementalSync(
+  userId: string,
+  gmail: GmailClient = gmailClientForUser(userId),
+  opts: { finalAttempt?: boolean } = {},
+): Promise<SyncResult> {
   const sync = await prisma.gmailSync.findUnique({ where: { userId } });
   // A backfill in progress records its own cursor; an errored account needs the user to act.
   if (!sync || sync.status !== "ACTIVE") return { status: "skipped", reason: sync ? `status_${sync.status.toLowerCase()}` : "no_sync" };
@@ -51,6 +67,11 @@ export async function runIncrementalSync(userId: string, gmail: GmailClient = gm
       const outcomes = await processMessageIds(userId, gmail, todo, ctx);
       result = { status: "synced", mode: "gap_rescan", found: ids.length, outcomes, historyId: profile.historyId };
       log.warn("sync.history_gap", { userId, since: since.toISOString(), rescanned: todo.length });
+    }
+
+    if (result.outcomes.failed > 0) {
+      if (!opts.finalAttempt) throw new SyncIncompleteError(result.outcomes.failed);
+      log.error("sync.messages_abandoned", { userId, failed: result.outcomes.failed, hint: "Re-scan in Settings to try them again." });
     }
 
     // Monotonic: never move the cursor backwards (e.g. a gap re-scan racing a newer cursor).

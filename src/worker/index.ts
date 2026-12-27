@@ -85,7 +85,9 @@ backfillWorker.on("failed", (job, err) => {
 // Incremental sync: one at a time per user
 // ---------------------------------------------------------------------------
 
-const SYNC_LOCK_MS = 10 * 60_000;
+/** Short, and renewed while the sync runs: a gap re-scan can take far longer than any fixed expiry. */
+const SYNC_LOCK_MS = 2 * 60_000;
+const RENEW_LOCK = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`;
 const RELEASE_LOCK = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
 
 const syncWorker = new Worker<SyncJobData>(
@@ -100,13 +102,19 @@ const syncWorker = new Worker<SyncJobData>(
       await job.moveToDelayed(Date.now() + 5_000, token);
       throw new DelayedError();
     }
+    const renewal = setInterval(() => {
+      redis.eval(RENEW_LOCK, 1, lockKey, lockValue, SYNC_LOCK_MS).catch(() => undefined);
+    }, SYNC_LOCK_MS / 4);
     try {
-      const result = await runIncrementalSync(userId);
+      // attemptsMade counts finished attempts, so this one is the last when it would reach the limit.
+      const finalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      const result = await runIncrementalSync(userId, undefined, { finalAttempt });
       return result.status === "synced" ? { mode: result.mode, found: result.found } : result;
     } catch (err) {
       if (err instanceof GmailAuthError) throw new UnrecoverableError(err.message);
       throw err;
     } finally {
+      clearInterval(renewal);
       await redis.eval(RELEASE_LOCK, 1, lockKey, lockValue).catch(() => undefined);
     }
   },

@@ -260,6 +260,12 @@ const ROLE_PATTERNS: RegExp[] = [
   /\bjoin [^.\n]{2,40}? as (?:an? |our )?([^.\n,;:]{3,80}?)(?=[.,;\n!]| this\b| for\b| at\b| on\b| starting\b|$)/i,
 ];
 
+/**
+ * A subject that is exactly "Your application for <role> at <company>". With both ends pinned
+ * down, the role may contain commas and "and", which the patterns above have to stop at.
+ */
+const SUBJECT_ROLE = /^(?:re:\s*|fwd?:\s*)*(?:your |thank you for your )?application (?:for|to) (?:the )?(.{3,90}?) (?:position |role )?at [^,;:]{2,60}$/i;
+
 /** A "role" that says nothing: better to keep looking (or leave it unknown) than to split cards on it. */
 const GENERIC_ROLE = /^(?:(?:an?|the|our)\s+)?(?:intern(?:ship)?s?|position|role|job|opening|program(?:me)?)$/i;
 /** "...Residency job was submitted successfully", "...Intern application has been received". */
@@ -292,6 +298,9 @@ function cleanRole(raw: string): string | null {
 export function extractRole(rawSubject: string, body: string): string | null {
   const subject = scrubSubject(rawSubject);
   const noParens = (s: string) => s.replace(/\s*\([^)\n]*\)/g, ""); // "(Summer 2027)", "(R-12345)"
+  const pinned = SUBJECT_ROLE.exec(noParens(subject).trim());
+  const subjectRole = pinned?.[1] ? cleanRole(pinned[1]) : null;
+  if (subjectRole) return subjectRole;
   for (const text of [noParens(subject), noParens(body.slice(0, 2000))]) {
     for (const pattern of ROLE_PATTERNS) {
       const m = pattern.exec(text);

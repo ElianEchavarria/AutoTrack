@@ -104,6 +104,10 @@ describe("extractRole", () => {
     // A generic "internship" in the body must not win over a real title in the subject.
     ["[RIOT GAMES] Thank you for applying -  Software Engineering Intern - Summer 2027 (Remote)", "Thanks for applying to our internship.", "Software Engineering Intern"],
     ["Thank you for applying to Braze!", "Thank you for applying for the Intern position.", null],
+    // Commas and "and" are part of the title when "at <company>" ends the subject.
+    ["Your application for IT Onboarding and Reporting, Technology & Engineering Fellow (Spring) at MTA Headquarters", "", "IT Onboarding and Reporting, Technology & Engineering Fellow"],
+    ["Your application for Software Engineer Intern position at Acme", "", "Software Engineer Intern"],
+    ["Your application at Acme", "Thank you for applying to our Data Analyst role.", "Data Analyst"],
   ])("%s", (subject, body, expected) => {
     expect(extractRole(subject, body)).toBe(expected);
   });
