@@ -9,18 +9,22 @@ Two processes, three services:
 | Postgres | Railway (or Neon/Supabase) | Shared by web and worker. |
 | Redis | Railway (or Upstash *with* `noeviction`) | Queues. Must be reachable from both Vercel and the worker. |
 
-Budget roughly 30–45 minutes the first time. Google's OAuth verification (step 7) takes longer
+Budget roughly 30–45 minutes the first time. Google's OAuth verification (step 8) takes longer
 and only matters once people other than your test users sign in.
 
 ---
 
 ## 1. Postgres and Redis (Railway)
 
-1. Create a Railway project → **New → Database → PostgreSQL**, then **New → Database → Redis**.
-2. On the Redis service, set the eviction policy to **`noeviction`** (Variables → `REDIS_ARGS=--maxmemory-policy noeviction`, or a custom start command). BullMQ silently loses jobs under any evicting policy.
-3. Copy both **public** connection URLs: Vercel connects from outside Railway's private network.
-   - Postgres: append `?sslmode=require` if your provider needs TLS.
-   - Redis: use the `rediss://` URL if offered.
+You need the **Hobby** plan ($5/month, including $5 of usage) to keep this running: Free puts
+idle services to sleep, and the trial ends after 30 days.
+
+1. **New Project**, then **+ New → Database → PostgreSQL** and **+ New → Database → Redis**.
+   Leave Redis's settings alone: BullMQ needs the `noeviction` policy, which is Redis's default.
+   Check it with `CONFIG GET maxmemory-policy` if you use another provider.
+2. Databases start private, which is all the worker needs. Vercel connects from outside, so
+   before step 7 turn on **Settings → Networking → Public Access** for both. That creates
+   `DATABASE_PUBLIC_URL` and `REDIS_PUBLIC_URL`. Public traffic is billed as egress.
 
 ## 2. Secrets you generate once
 
@@ -44,15 +48,21 @@ In the Google Cloud project from local setup (or a new one for production):
 
 ## 4. Worker on Railway
 
-1. In the same project: **New → GitHub repo → this repository**. Railway reads `railway.json`:
-   it builds the `Dockerfile`, runs `npx prisma migrate deploy` before each deploy, and
-   health-checks `GET /healthz` (200 when Redis is connected).
-2. Variables (reference the database services with `${{Postgres.DATABASE_URL}}` / `${{Redis.REDIS_URL}}`):
+1. In the same project: **+ New → GitHub Repo → this repository**. Railway finds the
+   `Dockerfile` and builds with it. Choose **Add variables** rather than deploying right away.
+2. In the service's **Settings**, set these by hand (new Railway services can't read a
+   `railway.json`):
+   - Pre-deploy command: `npx prisma migrate deploy`
+   - Healthcheck path: `/healthz` (200 when Redis is connected)
+   - Restart policy: on failure
+   - Don't generate a public domain; the worker serves no public traffic.
+3. Add the variables, then deploy. `${{Postgres.DATABASE_URL}}` and `${{Redis.REDIS_URL}}` are
+   references to the private URLs; type them as they are:
 
 | Variable | Value |
 | --- | --- |
-| `DATABASE_URL` | Postgres URL |
-| `REDIS_URL` | Redis URL |
+| `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
+| `REDIS_URL` | `${{Redis.REDIS_URL}}` |
 | `TOKEN_ENCRYPTION_KEY` | from step 2 |
 | `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` | OAuth client (the worker refreshes access tokens) |
 | `RESEND_API_KEY`, `EMAIL_FROM` | step 6; in production the worker refuses to send without a key |
@@ -104,7 +114,7 @@ any request whose OIDC token doesn't match both.
 
 | Variable | Value |
 | --- | --- |
-| `DATABASE_URL`, `REDIS_URL` | public URLs from step 1 |
+| `DATABASE_URL`, `REDIS_URL` | `DATABASE_PUBLIC_URL` and `REDIS_PUBLIC_URL` from step 1 |
 | `AUTH_SECRET` | from step 2 |
 | `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET` | OAuth client |
 | `TOKEN_ENCRYPTION_KEY` | from step 2, same as the worker |
@@ -126,7 +136,7 @@ user under *OAuth consent screen → Test users* (up to 100). Personal use never
 
 ## Smoke test after deploying
 
-1. `curl https://<worker-host>/healthz` → `{"ok":true,"redis":"ready"}`.
+1. The worker deployment passes its health check, and its logs show `worker.started`.
 2. Sign in on the web app; the Settings page shows Gmail *Syncing*, then *Connected*.
 3. Worker logs show `backfill.completed` and, with push, `gmail.watch_registered`.
 4. Send yourself a test confirmation email ("Thank you for applying to …"); with push it appears

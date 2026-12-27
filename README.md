@@ -82,8 +82,7 @@ src/server/queue/           BullMQ queues and Redis connection
 src/worker/                 Worker process: all queues and the scheduled sweeps
 e2e/                        Playwright happy path, its seed and isolated environment
 docs/DEPLOYMENT.md          Vercel + Railway/Fly.io deployment guide
-Dockerfile, railway.json,   Worker image and host configs; .github/workflows/ci.yml runs every test
-  fly.toml
+Dockerfile, fly.toml        Worker image and Fly.io config; .github/workflows/ci.yml runs every test
 scripts/                    seed-demo, eval, eval-export, llm-stats, rebuild, notify-preview
 src/generated/prisma/       Generated Prisma client (gitignored)
 ```

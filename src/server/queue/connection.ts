@@ -16,6 +16,7 @@ import { log } from "@/server/logger";
 export function createRedisClient(role: "producer" | "worker"): Redis {
   const client = new Redis(env.REDIS_URL, {
     connectTimeout: 5_000,
+    family: 0, // IPv4 or IPv6: private networks such as Railway's can be IPv6
     ...(role === "worker" ? { maxRetriesPerRequest: null } : { maxRetriesPerRequest: 1, enableOfflineQueue: false }),
   });
 
